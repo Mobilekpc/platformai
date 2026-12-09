@@ -1234,6 +1234,13 @@
   var memory = [];
   var reminders = [];
   var busy = false;
+  /* Live agent endpoint: the key lives only on the server; the page
+     sends {session, message} and shows {reply}. The session id is a
+     throwaway per-visit value kept in memory only. If the endpoint
+     errors or is unreachable, the chat falls back to the built-in
+     demo replies below (replyFor / replyForEn). */
+  var WEBCHAT_URL = 'https://platformai-webchat.relaycdn.workers.dev/webchat';
+  var webSession = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 
   function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function scrollDown(){ msgs.scrollTop = msgs.scrollHeight; }
@@ -1298,6 +1305,13 @@
     return 'دریافت شد. کارت رو این‌طوری جلو می‌برم:\n<span class="card"><b>' + esc(text.length > 90 ? text.slice(0,90) + '…' : text) + '</b>\n۱. درخواستت رو به قدم‌های مشخص تقسیم می‌کنم\n۲. قدم‌ها رو به ترتیب انجام می‌دم\n۳. نتیجه رو همین‌جا تحویل می‌دم؛ قبل از هر کار حساس هم اول تأییدت رو می‌گیرم</span>\nاگه جزئیات بیشتری لازمه — مثل موضوع تحقیق، زمان یادآوری یا لینک — همین‌جا بنویس.';
   }
 
+  function fallbackReply(text){
+    typing.style.display = 'none';
+    addMsg('bot', isEnW() ? replyForEn(text) : replyFor(text));
+    busy = false;
+    input.focus();
+  }
+
   function send(text){
     text = (text || '').trim();
     if(!text || busy) return;
@@ -1307,12 +1321,28 @@
     input.style.height = 'auto';
     typing.style.display = 'flex';
     scrollDown();
-    setTimeout(function(){
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 60000) : null;
+    fetch(WEBCHAT_URL, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({session: webSession, message: text}),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(res){
+      if(timer) clearTimeout(timer);
+      if(!res.ok) throw new Error('webchat ' + res.status);
+      return res.json();
+    }).then(function(data){
+      if(!data || typeof data.reply !== 'string' || !data.reply.trim()) throw new Error('webchat: empty reply');
+      if(typeof data.session === 'string' && data.session) webSession = data.session;
       typing.style.display = 'none';
-      addMsg('bot', isEnW() ? replyForEn(text) : replyFor(text));
+      addMsg('bot', esc(data.reply));
       busy = false;
       input.focus();
-    }, 900);
+    }).catch(function(){
+      if(timer) clearTimeout(timer);
+      fallbackReply(text);
+    });
   }
 
   form.addEventListener('submit', function(e){ e.preventDefault(); send(input.value); });
@@ -1349,6 +1379,7 @@
   }
   clearBtn.addEventListener('click', function(){
     memory = []; reminders = [];
+    webSession = 'web-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     msgs.querySelectorAll('.msg').forEach(function(el){ el.remove(); });
     greet();
     input.focus();
